@@ -189,6 +189,11 @@ bool diatom_save_init(diatom_core *c, const char *save_dir, const char *rom_path
 	memcpy(g_shadow, g_sram, g_sram_size);
 	g_last_write = now_us();
 
+	/* Diatom stays running between games, and the last game's shutdown left
+	 * g_stop set. Without this, every writer after the first game since
+	 * Diatom started quit as it started, and a save reached the card only if
+	 * it was made in the last second before quitting. */
+	g_stop = g_pending = false;
 	if (pthread_create(&g_writer, NULL, writer, NULL) == 0)
 		g_running = true;
 	else
