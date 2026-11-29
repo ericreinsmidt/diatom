@@ -107,7 +107,10 @@ bool diatom_core_open(diatom_core *c, const char *path)
  * Bounded rather than dynamic because the bound is the point: six cores mapped
  * plus one running measured 15.0 MB against 975 MB of RAM, and a registry that
  * grows without limit would quietly turn a measured decision into an unmeasured
- * one.
+ * one. The bound is one core for each system the launcher's systems.cfg may
+ * name (CFG_MAX_LISTED there): it was 8, sized for the six shipped, and on a
+ * card with systems added a ninth core's game ran in the standalone fallback,
+ * with no in-game menu. A slot nobody fills is zeroed memory never touched.
  *
  * Locked, because the premap fills it on a thread of its own while a RUN may
  * already be asking for a core on the main thread. The lock is held across the
@@ -115,7 +118,7 @@ bool diatom_core_open(diatom_core *c, const char *path)
  * finds it, rather than opening it a second time. Entries are never moved or
  * removed, so a pointer handed out stays good after the lock is let go.
  */
-#define MAX_RESIDENT 8
+#define MAX_RESIDENT 30
 static diatom_core      g_resident[MAX_RESIDENT];
 static char             g_resident_path[MAX_RESIDENT][1024];
 static int              g_nresident;
