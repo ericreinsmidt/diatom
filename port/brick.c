@@ -402,6 +402,35 @@ static int ctl_io(const char *name, long *val, int write)
 
 static int gain_io(long *val, int write) { return ctl_io(GAIN_CTL, val, write); }
 
+/* A USB-C DAC's volume, as on the Pixel 2: "USB Playback Volume" on the
+ * codec's card, a software volume that plastron's ALSA config puts in front
+ * of the DAC (its pcm.usb), the DAC's own control set to full by the system.
+ * TortOS makes the control at startup (its src/device/brick.c says why it
+ * can't be left to alsa-lib) and writes it with every level; so does this,
+ * with the codec's each time, so a DAC plugged in mid-game needs nothing
+ * re-applied. 0-255, 0.375 dB a step, 0 silence, not inverted as this codec's
+ * own controls are. The window is TortOS's and the Pixel's. Change one,
+ * change the others. Both channels: one written alone reads as a balance
+ * problem. Not complained about when it fails: on a card whose TortOS hasn't
+ * made the control there is none to write. */
+#define USB_CTL         "USB Playback Volume"
+#define USB_RAW_MAX     255
+#define USB_ATT_TOP     11
+#define USB_ATT_BOTTOM  188
+
+static void usb_set(long raw)
+{
+	struct dm_ctl_elem_value v;
+
+	if (g_mixer_fd < 0) return;
+	memset(&v, 0, sizeof v);
+	v.id.iface = 2;                                 /* SNDRV_CTL_ELEM_IFACE_MIXER */
+	snprintf((char *)v.id.name, sizeof v.id.name, "%s", USB_CTL);
+	v.value.integer.value[0] = raw;
+	v.value.integer.value[1] = raw;
+	if (ioctl(g_mixer_fd, DM_CTL_ELEM_WRITE, &v) < 0) { /* see above */ }
+}
+
 /* Write a control and complain if it does not land. The launcher had this same
  * write spelled "Headphone", a control this codec does not have; the ioctl
  * matches names exactly and the return was discarded, so it silently did
@@ -460,6 +489,9 @@ static void gain_apply(void)
 	long quiet = cut ? HP_CTL_QUIET : 0;
 
 	g_jack_was = jack_present();
+	/* The mute switch and level 0 silence a DAC with the rest */
+	usb_set(cut ? 0 : USB_RAW_MAX - ladder_window_raw(g_level, GAIN_LEVELS,
+	                                                  USB_ATT_TOP, USB_ATT_BOTTOM));
 	if (gain_io(&v, 1) < 0) return;
 	ctl_io(HP_CTL, &quiet, 1);
 
