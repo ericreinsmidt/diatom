@@ -266,22 +266,12 @@ static const kept_descriptor *desc_for(uint32_t real_address, size_t *offset)
 static void core_memory(diatom_core *c, unsigned retro_type,
                         uint8_t **data, size_t *size);
 
-/* The core's own blocks, gathered once so the descriptor loop does not ask
- * the core the same three questions for every region it walks. */
+/* The core's save, asked for once so the descriptor loop does not ask the core
+ * the same question for every region it walks. */
 typedef struct {
-	uint8_t *base[3];
-	size_t   size[3];
-} core_blocks;
-
-static void blocks_of(diatom_core *c, core_blocks *b)
-{
-	static const unsigned kind[3] = {
-		RETRO_MEMORY_SYSTEM_RAM, RETRO_MEMORY_SAVE_RAM, RETRO_MEMORY_VIDEO_RAM
-	};
-	int i;
-
-	for (i = 0; i < 3; i++) core_memory(c, kind[i], &b->base[i], &b->size[i]);
-}
+	uint8_t *base;
+	size_t   size;
+} save_block;
 
 /* How many bytes really exist behind a descriptor's pointer.
  *
@@ -308,29 +298,32 @@ static void blocks_of(diatom_core *c, core_blocks *b)
  * clamp ever firing, which needs a span measured shorter than its descriptor
  * claims, and no build carrying this code has run on the device yet.
  *
- * The three blocks retro_get_memory_data answers for are the only memory
- * whose true size can be asked for, so a pointer inside one of them is
- * clamped to the end of it. A pointer belonging to none is left alone rather
- * than rejected: cores describe memory through their map that they expose by
- * no other route, and refusing to read it would break every core whose map is
- * honest to fix a hypothetical one whose window overruns. */
-static size_t bytes_behind(const core_blocks *b, const uint8_t *p)
+ * ONLY THE SAVE IS BOUNDED. A pointer inside the block the core answers
+ * RETRO_MEMORY_SAVE_RAM with is clamped to the end of it; any other pointer is
+ * left alone, system RAM and video RAM included. Until 2026-12-11 all three
+ * blocks retro_get_memory_data answers for were bounded, and that broke every
+ * GBA game: mGBA answers SYSTEM_RAM with the start of the GBA's 256KB main RAM
+ * and gives its size as 32KB, the Game Boy's figure, whatever is loaded. The
+ * map's descriptor for main RAM is right, and it was cut to those 32KB, so
+ * 224KB read as zero and no achievement watching them ever fired (FireRed and
+ * LeafGreen, GitHub TortOS #28; "131072 of 360448 bytes readable" in the log
+ * was this). A save's size is the one a core has to get right, since frontends
+ * write the save file by it, and the save is the only block with a measured
+ * case of a window larger than its allocation. */
+static size_t bytes_behind(const save_block *b, const uint8_t *p)
 {
-	int i;
-
-	for (i = 0; i < 3; i++)
-		if (b->base[i] && p >= b->base[i] && p < b->base[i] + b->size[i])
-			return (size_t)(b->base[i] + b->size[i] - p);
+	if (b->base && p >= b->base && p < b->base + b->size)
+		return (size_t)(b->base + b->size - p);
 	return (size_t)-1;                       /* not ours to bound */
 }
 
 static void map_from_descriptors(diatom_core *c,
                                  const rc_memory_regions_t *regions)
 {
-	core_blocks blocks;
+	save_block save;
 	uint32_t i;
 
-	blocks_of(c, &blocks);
+	core_memory(c, RETRO_MEMORY_SAVE_RAM, &save.base, &save.size);
 
 	for (i = 0; i < regions->num_regions; i++) {
 		const rc_memory_region_t *r = &regions->region[i];
@@ -367,7 +360,7 @@ static void map_from_descriptors(diatom_core *c,
 			 * every pass over it. */
 			lim = d->len;
 			if (d->ptr) {
-				const size_t cap = bytes_behind(&blocks, d->ptr);
+				const size_t cap = bytes_behind(&save, d->ptr);
 
 				if (cap < lim) lim = cap;
 			}

@@ -228,6 +228,122 @@ static void test_mapped(void)
 	CHECK(diatom_cheevos_peek(0x6100, 1, NULL) == 0x77, "cartridge RAM is not at $6000");
 }
 
+/* ---- 2b. a core that misstates the size of its system RAM ---------------- */
+
+/* mGBA answers retro_get_memory_data(SYSTEM_RAM) for a GBA game with the start
+ * of the 256KB main RAM, and retro_get_memory_size with 32KB, the Game Boy's
+ * figure. Its memory map is right: 32KB of fast RAM, 256KB of main RAM, the
+ * save. Bounding the main RAM's descriptor to the 32KB the core reports left
+ * 224KB of it unreadable in every GBA game, and achievements that watch it
+ * never fired (GitHub TortOS #28). The two RAMs are one allocation in mGBA,
+ * main RAM first, and are laid out the same way here. */
+#define GBA_MAIN 0x40000
+#define GBA_FAST 0x8000
+
+static uint8_t g_gba_ram[GBA_MAIN + GBA_FAST];
+static uint8_t g_gba_save[0x20000];          /* 128KB flash */
+
+static void *gba_data(unsigned id)
+{
+	if (id == RETRO_MEMORY_SYSTEM_RAM) return g_gba_ram;
+	if (id == RETRO_MEMORY_SAVE_RAM)   return g_gba_save;
+	return NULL;
+}
+
+static size_t gba_size(unsigned id)
+{
+	if (id == RETRO_MEMORY_SYSTEM_RAM) return 0x8000;      /* as mGBA says */
+	if (id == RETRO_MEMORY_SAVE_RAM)   return sizeof g_gba_save;
+	return 0;
+}
+
+static const struct retro_memory_descriptor GBA_DESC[] = {
+	{ RETRO_MEMDESC_SYSTEM_RAM, g_gba_ram, GBA_MAIN, 0x03000000, 0xFF000000, 0, GBA_FAST, "IWRAM" },
+	{ RETRO_MEMDESC_SYSTEM_RAM, g_gba_ram, 0,        0x02000000, 0xFF000000, 0, GBA_MAIN, "EWRAM" },
+	{ RETRO_MEMDESC_SAVE_RAM,   g_gba_save, 0,       0x0E000000, 0,          0, sizeof g_gba_save, "SRAM" },
+};
+
+static void test_gba_main_ram(void)
+{
+	struct retro_memory_map mm;
+
+	printf("  with a memory map, GBA, system RAM reported as 32KB:\n");
+	console_reset();
+	memset(g_gba_ram, 0, sizeof g_gba_ram);
+	memset(g_gba_save, 0, sizeof g_gba_save);
+	g_core.get_memory_data = gba_data;
+	g_core.get_memory_size = gba_size;
+	diatom_cheevos_set_console(RC_CONSOLE_GAMEBOY_ADVANCE);
+	mm.descriptors = GBA_DESC;
+	mm.num_descriptors = sizeof GBA_DESC / sizeof GBA_DESC[0];
+	diatom_cheevos_note_map(&mm);
+
+	/* RetroAchievements lays a GBA out as fast RAM, main RAM, then a 64KB
+	 * window on the save. */
+	CHECK(diatom_cheevos_resolve(&g_core) == 0x8000 + 0x40000 + 0x10000,
+	      "all of the fast RAM, the main RAM and the save window is readable");
+	CHECK(diatom_cheevos_total_bytes() == 0x58000, "a 352KB address space");
+
+	g_gba_ram[GBA_MAIN + 0x1234] = 0x11;     /* fast RAM */
+	g_gba_ram[0x0100]            = 0x22;     /* main RAM, inside the first 32KB */
+	g_gba_ram[0x8000]            = 0x33;     /* the first byte past it */
+	g_gba_ram[0x3ffff]           = 0x44;     /* the last byte of main RAM */
+	g_gba_save[0x0200]           = 0x55;
+
+	CHECK(diatom_cheevos_peek(0x01234, 1, NULL) == 0x11, "fast RAM is not at 0x00000");
+	CHECK(diatom_cheevos_peek(0x08100, 1, NULL) == 0x22, "main RAM is not at 0x08000");
+	CHECK(diatom_cheevos_peek(0x10000, 1, NULL) == 0x33,
+	      "main RAM past the 32KB the core reports is not readable");
+	CHECK(diatom_cheevos_peek(0x47fff, 1, NULL) == 0x44,
+	      "the last byte of main RAM is not readable");
+	CHECK(diatom_cheevos_peek(0x48200, 1, NULL) == 0x55, "the save is not at 0x48000");
+}
+
+/* ---- 2c. a save smaller than the window its descriptor claims ------------- */
+
+/* The case the bound exists for: a cartridge RAM window of 8KB over a save the
+ * core allocated 256 bytes for, as the Game Boy's MBC2 has. The bytes past the
+ * save must read as a hole, not as whatever lies beyond it. */
+static uint8_t g_small_save[0x2000];         /* 256 bytes of it are the save */
+
+static void *small_data(unsigned id)
+{
+	return id == RETRO_MEMORY_SAVE_RAM ? g_small_save : NULL;
+}
+
+static size_t small_size(unsigned id)
+{
+	return id == RETRO_MEMORY_SAVE_RAM ? 0x100 : 0;
+}
+
+static const struct retro_memory_descriptor SMALL_DESC[] = {
+	{ RETRO_MEMDESC_SAVE_RAM, g_small_save, 0, 0xA000, 0, 0, 0x2000, "SRAM" },
+};
+
+static void test_small_save(void)
+{
+	struct retro_memory_map mm;
+
+	printf("  with a memory map, Game Boy, a 256-byte save in an 8KB window:\n");
+	console_reset();
+	memset(g_small_save, 0, sizeof g_small_save);
+	g_core.get_memory_data = small_data;
+	g_core.get_memory_size = small_size;
+	diatom_cheevos_set_console(RC_CONSOLE_GAMEBOY);
+	mm.descriptors = SMALL_DESC;
+	mm.num_descriptors = sizeof SMALL_DESC / sizeof SMALL_DESC[0];
+	diatom_cheevos_note_map(&mm);
+
+	CHECK(diatom_cheevos_resolve(&g_core) == 0x100,
+	      "only the 256 bytes the core allocated are readable");
+
+	g_small_save[0x00ff] = 0x66;
+	g_small_save[0x0100] = 0xee;             /* past the save */
+
+	CHECK(diatom_cheevos_peek(0xa0ff, 1, NULL) == 0x66, "the save's last byte is not at $A0FF");
+	CHECK(diatom_cheevos_peek(0xa100, 1, NULL) == 0, "a read past the save reached memory");
+}
+
 /* ---- 3. a real condition, at frame rate ---------------------------------- */
 
 static unsigned g_triggered;
@@ -563,6 +679,8 @@ int main(void)
 	printf("cheevos: address space and evaluation\n");
 	test_unmapped();
 	test_mapped();
+	test_gba_main_ram();
+	test_small_save();
 	test_condition();
 	test_set_file();
 	test_end_to_end();
